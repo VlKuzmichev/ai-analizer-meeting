@@ -1,0 +1,35 @@
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# Local meeting history, temporary media, and server logs
+/data/
+*.log
+
+# Python environments and generated files
+/.venv/
+/venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+/htmlcov/
+/build/
+/dist/
+/.vercel/
+/node_modules/
+*.egg-info/
+
+# Editor settings and local AI sessions
+/.idea/
+/.vscode/
+/.aiforopenide/
+*.iml
+
+# OS metadata
+.DS_Store
+Thumbs.db
+Desktop.ini

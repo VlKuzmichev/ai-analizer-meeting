@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Расшифровка и конспект встреч из Zoom и Яндекс Телемоста">
+  <meta name="deployment" content="local">
+  <title>AI-анализатор встреч Zoom / Яндекс телемост</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="AI-анализатор встреч, главная">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+        AI-анализатор
+      </a>
+      <div>
+        <button id="theme" class="theme-button" type="button" aria-pressed="false">Светлая тема</button>
+        <button id="signOut" class="hidden" type="button">Выйти</button>
+      </div>
+    </header>
+
+    <section class="hero" aria-labelledby="page-title">
+      <div>
+        <h1 id="page-title">AI-анализатор встреч <span>Zoom / Яндекс телемост</span></h1>
+        <p>Загрузите запись встречи, чтобы получить расшифровку и конспект с решениями и задачами.</p>
+      </div>
+      <div class="signal" aria-hidden="true">
+        <div class="orbit"></div><div class="orbit"></div><div class="orbit"></div>
+        <div class="wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      </div>
+    </section>
+
+    <form id="accessForm" class="card hidden">
+      <h2>Доступ к приложению</h2>
+      <label for="accessToken">Токен доступа</label>
+      <div class="cloud-controls">
+        <input id="accessToken" type="password" autocomplete="off" required maxlength="128">
+        <button type="submit">Войти</button>
+      </div>
+      <p id="accessError" class="error" role="status"></p>
+    </form>
+
+    <section id="consent" class="card hidden">
+      <h2>Согласие на обработку</h2>
+      <p>Аудио отправляется сервису распознавания, а расшифровка — сервису конспектирования. Возможны расходы и внешнее хранение данных согласно условиям поставщиков. Оцените допустимость передачи рабочих данных. Удаление файлов из приложения не удаляет данные у поставщика.</p>
+      <button id="agree" class="primary" type="button">Согласен, продолжить</button>
+    </section>
+
+    <div id="dashboard" class="dashboard">
+      <section class="card upload-card">
+        <h2>Новая встреча</h2>
+        <p id="config" class="error" role="status"></p>
+        <label id="drop" for="file">
+          <span class="upload-mark" aria-hidden="true">↑</span>
+          <strong>Перетащите видео сюда</strong>
+          <span class="primary file-action">Выбрать файл</span>
+          <input id="file" type="file" accept=".mp4,.webm,video/mp4,video/webm" aria-label="Выбрать видео встречи" disabled>
+        </label>
+        <p class="hint">MP4 или WebM · до 100 МБ · до 30 минут</p>
+        <form id="cloudForm" class="cloud-form" novalidate>
+          <label for="cloudUrl">Ссылка на видеозапись</label>
+          <div class="cloud-controls">
+            <input id="cloudUrl" type="url" required maxlength="8192"
+                   placeholder="https://…" aria-describedby="cloudHint cloudError" disabled>
+            <button id="cloudAdd" type="submit" disabled>Добавить из облака</button>
+          </div>
+          <p id="cloudHint" class="hint">Публичная ссылка Google Drive или прямая ссылка на скачивание</p>
+          <p id="cloudError" class="error" role="status"></p>
+        </form>
+        <p id="message" class="error" role="status"></p>
+      </section>
+      <section class="card history-card">
+        <h2 id="historyTitle">История встреч</h2>
+        <p id="activeStage" class="working hint" role="status"></p>
+        <div id="list" role="region" aria-labelledby="historyTitle" tabindex="0"></div>
+        <div id="emptyHistory" class="history-empty hidden">
+          <span class="empty-mark" aria-hidden="true">≡</span>
+          <strong>История пока пуста</strong>
+          <p>Здесь появятся загруженные встречи и их результаты.</p>
+        </div>
+      </section>
+    </div>
+
+    <section id="result" class="card result-card hidden">
+      <p id="meetingStatus" role="status"></p>
+      <div id="resultContent">
+      <div class="row"><h2>Конспект</h2><button id="copySummary" type="button">Копировать конспект</button></div>
+      <pre id="summary"></pre>
+      <div class="row"><h2>Расшифровка</h2><button id="copyTranscript" type="button">Копировать расшифровку</button></div>
+      <pre id="transcript"></pre>
+      </div>
+      <div id="resultCost">
+      <h2>Стоимость</h2>
+      <div id="cost"></div>
+      </div>
+    </section>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>
