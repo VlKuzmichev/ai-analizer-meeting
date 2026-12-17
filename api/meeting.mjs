@@ -1,4 +1,4 @@
-import {randomUUID, timingSafeEqual} from 'node:crypto';
+import {createHash, randomBytes, randomUUID} from 'node:crypto';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -6,24 +6,30 @@ import {del, get, head} from '@vercel/blob';
 import {handleUpload} from '@vercel/blob/client';
 import {waitUntil} from '@vercel/functions';
 import {analyzeVideo, configurationError, price} from '../server/analyze-video.mjs';
-import {changeState, currentState, readResult, updateJob, writeResult} from '../server/meeting-store.mjs';
+import {meetingStore} from '../server/meeting-store.mjs';
 import {downloadCloud, MAX_VIDEO_BYTES, parseCloudUrl, UserError, videoName, writeVideo} from '../server/video-download.mjs';
 
-const uploaded = /^meeting-analyzer\/uploads\/[\da-f-]{36}\.(mp4|webm)$/;
+const uploadedName = /^[\da-f-]{36}\.(mp4|webm)$/;
 const taskId = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
-const messages = {cache: {'Cache-Control': 'private, no-store'}};
 const processing = 'Обрабатывается';
+const cookieName = '__Host-meeting-browser';
 
-function json(body, status = 200) {
-  return Response.json(body, {status, headers: messages.cache});
+function json(body, status = 200, newSession = null) {
+  const headers = {'Cache-Control': 'private, no-store'};
+  if (newSession) {
+    headers['Set-Cookie'] = cookieName + '=' + newSession + '; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=31536000';
+  }
+  return Response.json(body, {status, headers});
 }
 
-function authorized(request) {
-  const token = process.env.APP_ACCESS_TOKEN || '';
-  if (!/^[A-Za-z0-9_-]{32,128}$/.test(token)) return null;
-  const a = Buffer.from(request.headers.get('authorization') || '');
-  const b = Buffer.from('Bearer ' + token);
-  return a.length === b.length && timingSafeEqual(a, b);
+function browserSession(request) {
+  const cookies = request.headers.get('cookie') || '';
+  return cookies.match(/(?:^|;\s*)__Host-meeting-browser=([A-Za-z0-9_-]{43})(?:;|$)/)?.[1];
+}
+
+function isOwnedUpload(path, store) {
+  return typeof path === 'string' && path.startsWith(store.uploadPrefix)
+    && uploadedName.test(path.slice(store.uploadPrefix.length));
 }
 
 async function bodyOf(request) {
@@ -34,14 +40,14 @@ async function bodyOf(request) {
   throw new UserError('Неверные данные запроса');
 }
 
-async function runJob(id, source, confirmedHash, deadline) {
+async function runJob(store, id, source, confirmedHash, deadline) {
   const signal = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
   let dir;
   let outcome;
   try {
     dir = await mkdtemp(join(tmpdir(), 'meeting-'));
     const path = join(dir, 'video');
-    const update = fields => updateJob(id, fields);
+    const update = fields => store.updateJob(id, fields);
     let digest;
     if (source.url) {
       digest = await downloadCloud(source.url, path, name => update({name}), signal);
@@ -50,7 +56,7 @@ async function runJob(id, source, confirmedHash, deadline) {
       if (!file?.stream) throw new UserError('Загруженное видео не найдено');
       digest = await writeVideo(file.stream, path, signal, file.blob.size);
     }
-    const {meetings} = await currentState();
+    const {meetings} = await store.currentState();
     const done = meetings.find(row => row.sha256 === digest && row.status === 'Готово' && row.has_result);
     if (done) {
       outcome = {status: 'Готово', duplicate: done.id};
@@ -60,7 +66,7 @@ async function runJob(id, source, confirmedHash, deadline) {
       const result = await analyzeVideo(path, join(dir, 'audio.m4a'), async fields => {
         await update(fields.stage === 'Распознавание речи' ? {...fields, sha256: digest} : fields);
       }, signal);
-      await writeResult(id, result);
+      await store.writeResult(id, result);
       outcome = {status: 'Готово', has_result: true};
     }
   } catch (error) {
@@ -74,21 +80,21 @@ async function runJob(id, source, confirmedHash, deadline) {
       console.warn('Meeting cleanup did not complete', id);
     }
     try {
-      await updateJob(id, outcome, true);
+      await store.updateJob(id, outcome, true);
     } catch {
       console.error('Could not save terminal meeting state', id);
     }
   }
 }
 
-async function start(body, source, started) {
+async function start(store, body, source, started) {
   const id = randomUUID();
   const row = {
     id, created_at: new Date().toISOString(), name: source.name, source: source.url ? 'cloud' : 'local',
     status: processing, stage: 'Получение файла', error: null,
     cost: {transcription: price(null), summary: price(null)},
   };
-  const accepted = await changeState(state => {
+  const accepted = await store.changeState(state => {
     if (!state.consent) throw new UserError('Сначала подтвердите согласие');
     if (state.active) return null;
     const previous = state.meetings.find(meeting => meeting.id === body.retry_id);
@@ -97,23 +103,20 @@ async function start(body, source, started) {
     return {confirmedHash: previous?.retry_sha256};
   });
   if (!accepted) return json({error: 'Уже обрабатывается другая встреча'}, 409);
-  waitUntil(runJob(id, source, accepted.confirmedHash, started + 260_000));
+  waitUntil(runJob(store, id, source, accepted.confirmedHash, started + 260_000));
   return json({id}, 202);
 }
 
-async function authorizeUpload(request) {
+async function authorizeUpload(store, request) {
   const payload = await bodyOf(request);
-  if (payload.type !== 'blob.upload-completed' && !authorized(request)) {
-    return json({error: 'Требуется токен доступа'}, 401);
-  }
   const options = await handleUpload({
     body: payload,
     request,
     onBeforeGenerateToken: async path => {
-      if (!uploaded.test(path)) throw new UserError('Недопустимый путь загрузки');
+      if (!isOwnedUpload(path, store)) throw new UserError('Недопустимый путь загрузки');
       const issue = configurationError();
       if (issue) throw new UserError(issue);
-      const state = await currentState();
+      const state = await store.currentState();
       if (!state.consent) throw new UserError('Сначала подтвердите согласие');
       if (state.active) throw new UserError('Уже обрабатывается другая встреча');
       return {
@@ -132,29 +135,38 @@ export default {
     const route = url.searchParams.get('route');
     const method = request.method;
     try {
-      if (route === 'upload-token' && method === 'POST') return await authorizeUpload(request);
-      const access = authorized(request);
-      if (access === null) return json({error: 'На сервере не настроен APP_ACCESS_TOKEN'}, 503);
-      if (!access) return json({error: 'Требуется токен доступа'}, 401);
+      const origin = request.headers.get('origin');
+      if (method === 'POST' && ((origin && origin !== url.origin) || request.headers.get('sec-fetch-site') === 'cross-site')) {
+        return json({error: 'Запрос должен быть отправлен со страницы приложения'}, 403);
+      }
+      const existing = browserSession(request);
+      const newSession = !existing && route === 'state' && method === 'GET'
+        ? randomBytes(32).toString('base64url') : null;
+      const session = existing || newSession;
+      if (!session) return json({error: 'Обновите страницу приложения и разрешите cookie для истории встреч'}, 409);
+      const workspace = createHash('sha256').update(session).digest('hex');
+      const store = meetingStore(workspace);
+      if (route === 'upload-token' && method === 'POST') return await authorizeUpload(store, request);
       if (route === 'state' && method === 'GET') {
-        const {meetings} = await currentState();
+        const {meetings, consent} = await store.currentState();
         const resolution = meetings.find(row => row.duplicate);
         return json({
           meetings: meetings.filter(row => !row.duplicate),
+          consent,
+          upload_prefix: store.uploadPrefix,
           config_error: configurationError(),
           cloud_resolution: resolution ? {id: resolution.id, duplicate: resolution.duplicate} : null,
-        });
+        }, 200, newSession);
       }
       if (route === 'result' && method === 'GET') {
         const id = url.searchParams.get('id');
         if (!id || !taskId.test(id)) return json({error: 'Встреча не найдена'}, 404);
-        const row = (await currentState()).meetings.find(meeting => meeting.id === id && meeting.has_result);
-        const result = row && await readResult(id);
+        const row = (await store.currentState()).meetings.find(meeting => meeting.id === id && meeting.has_result);
+        const result = row && await store.readResult(id);
         return result ? json(result) : json({error: 'Результаты не найдены'}, 404);
       }
-      if (route === 'consent' && method === 'GET') return json({consent: (await currentState()).consent});
       if (route === 'consent' && method === 'POST') {
-        await changeState(state => { state.consent = true; });
+        await store.changeState(state => { state.consent = true; });
         return json({ok: true});
       }
       if (method === 'POST' && ['cloud', 'upload'].includes(route)) {
@@ -163,13 +175,13 @@ export default {
         const body = await bodyOf(request);
         if (route === 'cloud') {
           const cloud = parseCloudUrl(body.url).href;
-          return await start(body, {url: cloud, name: 'Видеозапись из облака'}, started);
+          return await start(store, body, {url: cloud, name: 'Видеозапись из облака'}, started);
         }
         const pathname = body.pathname;
-        if (typeof pathname !== 'string' || !uploaded.test(pathname)) throw new UserError('Сначала загрузите видео');
+        if (!isOwnedUpload(pathname, store)) throw new UserError('Сначала загрузите видео');
         const metadata = await head(pathname);
         if (!metadata.size || metadata.size > MAX_VIDEO_BYTES) throw new UserError('Файл пустой или превышает 100 МБ');
-        return await start(body, {pathname, name: videoName(body.name, 'Видеозапись')}, started);
+        return await start(store, body, {pathname, name: videoName(body.name, 'Видеозапись')}, started);
       }
       return json({error: 'Маршрут не найден'}, 404);
     } catch (error) {

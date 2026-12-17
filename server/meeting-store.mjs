@@ -1,28 +1,14 @@
 import {BlobPreconditionFailedError, get, put} from '@vercel/blob';
 import {UserError} from './video-download.mjs';
 
-const indexPath = 'meeting-analyzer/state.json';
 const storageOptions = {access: 'private'};
 const writeOptions = {...storageOptions, contentType: 'application/json', addRandomSuffix: false};
 
-export async function readJson(path) {
+async function readJson(path) {
   const blob = await get(path, {...storageOptions, useCache: false});
   if (!blob) return null;
   if (blob.statusCode !== 200 || !blob.stream) throw new Error('Storage returned an invalid response');
   return {value: await new Response(blob.stream).json(), etag: blob.blob.etag};
-}
-
-export async function writeResult(id, value) {
-  await put('meeting-analyzer/results/' + id + '.json', JSON.stringify(value), writeOptions);
-}
-
-export async function readResult(id) {
-  return (await readJson('meeting-analyzer/results/' + id + '.json'))?.value;
-}
-
-export async function stateSnapshot() {
-  const saved = await readJson(indexPath);
-  return saved || {value: {consent: false, active: null, meetings: []}, etag: null};
 }
 
 function expire(state) {
@@ -33,39 +19,54 @@ function expire(state) {
   return true;
 }
 
-export async function changeState(edit) {
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const {value, etag} = await stateSnapshot();
-    expire(value);
-    const result = edit(value);
-    try {
-      await put(indexPath, JSON.stringify(value), {
-        ...writeOptions,
-        allowOverwrite: Boolean(etag),
-        ...(etag ? {ifMatch: etag} : {}),
-      });
-      return result;
-    } catch (error) {
-      // The first conditional creation races on a missing object rather than an ETag.
-      if (!(error instanceof BlobPreconditionFailedError) && (etag || !(await readJson(indexPath)))) throw error;
+export function meetingStore(workspace) {
+  const prefix = 'meeting-analyzer/workspaces/' + workspace;
+  const indexPath = prefix + '/state.json';
+  const resultPath = id => prefix + '/results/' + id + '.json';
+
+  async function snapshot() {
+    return await readJson(indexPath) || {value: {consent: false, active: null, meetings: []}, etag: null};
+  }
+
+  async function changeState(edit) {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const {value, etag} = await snapshot();
+      expire(value);
+      const result = edit(value);
+      try {
+        await put(indexPath, JSON.stringify(value), {
+          ...writeOptions,
+          allowOverwrite: Boolean(etag),
+          ...(etag ? {ifMatch: etag} : {}),
+        });
+        return result;
+      } catch (error) {
+        // On first use, a competing request can create the previously absent index.
+        if (!(error instanceof BlobPreconditionFailedError) && (etag || !(await readJson(indexPath)))) throw error;
+      }
     }
+    throw new UserError('История обновляется другим запросом. Попробуйте ещё раз');
   }
-  throw new UserError('История обновляется другим запросом. Попробуйте ещё раз');
-}
 
-export async function currentState() {
-  const {value} = await stateSnapshot();
-  if (expire(value)) {
+  async function currentState() {
+    const {value} = await snapshot();
+    if (!expire(value)) return value;
     await changeState(() => {});
-    return (await stateSnapshot()).value;
+    return (await snapshot()).value;
   }
-  return value;
-}
 
-export function updateJob(id, fields, terminal = false) {
-  return changeState(state => {
-    if (state.active?.id !== id) throw new Error('Task is no longer active');
-    Object.assign(state.meetings.find(row => row.id === id), fields);
-    if (terminal) state.active = null;
-  });
+  function updateJob(id, fields, terminal = false) {
+    return changeState(state => {
+      if (state.active?.id !== id) throw new Error('Task is no longer active');
+      Object.assign(state.meetings.find(row => row.id === id), fields);
+      if (terminal) state.active = null;
+    });
+  }
+
+  return {
+    changeState, currentState, updateJob,
+    uploadPrefix: prefix + '/uploads/',
+    async readResult(id) { return (await readJson(resultPath(id)))?.value; },
+    async writeResult(id, value) { await put(resultPath(id), JSON.stringify(value), writeOptions); },
+  };
 }

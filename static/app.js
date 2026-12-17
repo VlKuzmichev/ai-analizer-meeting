@@ -3,8 +3,7 @@ const file = $('#file');
 const cloudUrl = $('#cloudUrl');
 const drop = $('#drop');
 const hosted = $('meta[name="deployment"]').content === 'vercel';
-const tokenStorageKey = 'meeting-access';
-let accessToken = hosted ? sessionStorage.getItem(tokenStorageKey) || '' : '';
+let uploadPrefix = '';
 let rows = [];
 let selected = null;
 let consent = false;
@@ -47,14 +46,10 @@ function money(value) {
 }
 
 function render() {
-  const locked = hosted && !accessToken;
-  $('#accessForm').classList.toggle('hidden', !locked);
-  $('#dashboard').classList.toggle('hidden', locked);
-  $('#signOut').classList.toggle('hidden', !hosted || locked);
   const active = rows.find(isActive);
   const disabled = !loaded || !consent || !!config || submitting || !!active;
   file.disabled = cloudUrl.disabled = $('#cloudAdd').disabled = disabled;
-  $('#consent').classList.toggle('hidden', locked || !loaded || consent);
+  $('#consent').classList.toggle('hidden', !loaded || consent);
   $('#config').textContent = config || '';
   const activeStage = active ? stageLabel(active) + ' — ' + active.name : submitting ? 'Получение файла' : '';
   if ($('#activeStage').textContent !== activeStage) $('#activeStage').textContent = activeStage;
@@ -115,25 +110,8 @@ function render() {
 }
 
 async function apiFetch(path, options = {}) {
-  const headers = new Headers(options.headers);
-  if (hosted && accessToken) headers.set('Authorization', 'Bearer ' + accessToken);
   const endpoint = hosted ? '/api/meeting?route=' + path.slice('/api/'.length) : path;
-  const response = await fetch(endpoint, {...options, headers, redirect: 'error'});
-  if (hosted && response.status === 401) {
-    sessionStorage.removeItem(tokenStorageKey);
-    accessToken = '';
-    rows = [];
-    selected = null;
-    cloudAttempt = null;
-    cloudInputError = '';
-    meetingResults.clear();
-    consent = false;
-    loaded = false;
-    $('#accessError').textContent = 'Неверный токен доступа';
-    render();
-    throw new Error('Unauthorized');
-  }
-  return response;
+  return fetch(endpoint, {...options, redirect: 'error', credentials: 'same-origin'});
 }
 
 async function loadMeetingResult(id) {
@@ -143,7 +121,7 @@ async function loadMeetingResult(id) {
     const response = await apiFetch('/api/result&id=' + encodeURIComponent(id), {cache: 'no-store'});
     if (!response.ok) throw new Error('Result unavailable');
     const result = await response.json();
-    if (accessToken) meetingResults.set(id, result);
+    meetingResults.set(id, result);
     if (selected === id) render();
   } catch {
     if (selected === id) $('#meetingStatus').textContent = 'Не удалось загрузить результаты';
@@ -153,7 +131,7 @@ async function loadMeetingResult(id) {
 }
 
 async function refresh() {
-  if (refreshing || (hosted && !accessToken)) return;
+  if (refreshing) return;
   refreshing = true;
   let retry = null;
   try {
@@ -164,14 +142,18 @@ async function refresh() {
           return state;
         });
       }),
-      apiFetch('/api/consent', {cache: 'no-store'}).then(response => {
+      hosted ? null : apiFetch('/api/consent', {cache: 'no-store'}).then(response => {
         if (!response.ok) throw new Error('Consent unavailable');
         return response.json();
       }),
     ]);
     rows = state.meetings;
     config = state.config_error;
-    consent = permission.consent;
+    consent = hosted ? state.consent : permission.consent;
+    if (hosted) {
+      if (uploadPrefix !== state.upload_prefix) meetingResults.clear();
+      uploadPrefix = state.upload_prefix;
+    }
     loaded = true;
     const resolution = state.cloud_resolution;
     if (resolution?.id === selected) selected = resolution.duplicate;
@@ -249,13 +231,12 @@ async function submitHostedVideo(video, retryId = null) {
   try {
     const {upload: uploadBlob} = await import('/static/blob-client.js');
     const extension = video.name.toLowerCase().endsWith('.webm') ? 'webm' : 'mp4';
-    const pathname = 'meeting-analyzer/uploads/' + crypto.randomUUID() + '.' + extension;
+    const pathname = uploadPrefix + crypto.randomUUID() + '.' + extension;
     await uploadBlob(pathname, video, {
       access: 'private',
       contentType: 'video/' + extension,
       multipart: video.size > 5_000_000,
       handleUploadUrl: '/api/meeting?route=upload-token',
-      headers: {Authorization: 'Bearer ' + accessToken},
     });
     const response = await apiFetch('/api/upload', {
       method: 'POST',
@@ -336,25 +317,6 @@ window.addEventListener('beforeunload', event => {
     event.returnValue = '';
   }
 });
-$('#accessForm').onsubmit = event => {
-  event.preventDefault();
-  const input = $('#accessToken');
-  accessToken = input.value.trim();
-  if (!/^[A-Za-z0-9_-]{32,128}$/.test(accessToken)) {
-    accessToken = '';
-    $('#accessError').textContent = 'Проверьте формат токена доступа';
-    return;
-  }
-  input.value = '';
-  $('#accessError').textContent = '';
-  sessionStorage.setItem(tokenStorageKey, accessToken);
-  render();
-  refresh();
-};
-$('#signOut').onclick = () => {
-  sessionStorage.removeItem(tokenStorageKey);
-  location.reload();
-};
 render();
 refresh();
 setInterval(() => { if (!submitting && (hasActive() || cloudAttempt)) refresh(); }, 1500);

@@ -66,8 +66,7 @@ p { line-height: 1.6; }
 .wave i:nth-child(6) { height: 92px; }
 .dashboard { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 20px; }
 .card { min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 24px; }
-#consent, #accessForm, .result-card { margin-block: 20px; }
-#accessForm label { display: block; margin-bottom: 8px; }
+#consent, .result-card { margin-block: 20px; }
 #consent p { max-width: 75ch; color: var(--muted); }
 h2 { font-size: 19px; font-weight: 650; letter-spacing: -.025em; margin: 0 0 18px; }
 button, .file-action { font: inherit; font-size: 13px; font-weight: 600; padding: 9px 13px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); background: var(--inset); cursor: pointer; }
