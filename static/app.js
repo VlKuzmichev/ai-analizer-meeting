@@ -79,7 +79,7 @@ function render() {
   list.scrollTop = historyScroll;
 
   const row = rows.find(item => item.id === selected);
-  const cloudError = submitting ? '' : cloudInputError || cloudFailure(row);
+  const cloudError = submitting ? '' : cloudInputError;
   const cloudNotice = cloudError
     ? cloudError.replace(/[.\s]+$/, '') + '. Можно загрузить видео с диска через «Выбрать файл».'
     : '';
@@ -163,7 +163,8 @@ async function refresh() {
       const row = rows.find(item => item.id === cloudAttempt.id);
       if (row && !isActive(row)) {
         if (row.retry_sha256) retry = cloudAttempt;
-        if (row.id !== selected && cloudFailure(row)) cloudInputError = cloudFailure(row);
+        const error = cloudFailure(row);
+        if (error) cloudInputError = error;
         cloudAttempt = null;
       } else if (resolution?.id === cloudAttempt.id) {
         cloudAttempt = null;
@@ -182,9 +183,15 @@ async function refresh() {
   }
 }
 
+function clearUploadFeedback() {
+  cloudInputError = '';
+  $('#cloudError').textContent = '';
+  $('#message').textContent = '';
+}
+
 async function submit(path, options) {
   submitting = true;
-  $('#message').textContent = '';
+  clearUploadFeedback();
   render();
   try {
     const response = await apiFetch(path, {method: 'POST', ...options});
@@ -199,7 +206,7 @@ async function submit(path, options) {
 
 async function upload(video) {
   if (!video || file.disabled) return;
-  cloudInputError = '';
+  clearUploadFeedback();
   if (!/\.(mp4|webm)$/i.test(video.name) || video.size > 100000000 || !video.size) {
     $('#message').textContent = 'Выберите непустое видео MP4 или WebM размером до 100 МБ';
     file.value = '';
@@ -226,7 +233,7 @@ async function upload(video) {
 
 async function submitHostedVideo(video, retryId = null) {
   submitting = true;
-  $('#message').textContent = '';
+  clearUploadFeedback();
   render();
   try {
     const {upload: uploadBlob} = await import('/static/blob-client.js');
@@ -260,7 +267,7 @@ async function submitHostedVideo(video, retryId = null) {
 
 async function submitCloud(url, retryId = null) {
   if (cloudUrl.disabled) return;
-  cloudInputError = '';
+  clearUploadFeedback();
   if (!url || !cloudUrl.validity.valid) {
     cloudInputError = 'Укажите корректную ссылку на видеозапись';
     render();
